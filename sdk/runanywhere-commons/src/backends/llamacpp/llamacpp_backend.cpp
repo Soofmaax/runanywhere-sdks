@@ -309,28 +309,32 @@ bool LlamaCppTextGeneration::unload_model() {
 }
 
 std::string LlamaCppTextGeneration::build_prompt(const TextGenerationRequest& request) {
-    std::vector<std::pair<std::string, std::string>> messages;
-
     if (!request.messages.empty()) {
-        messages = request.messages;
-    } else if (!request.prompt.empty()) {
-        messages.push_back({"user", request.prompt});
-        LOGI("Converted prompt to user message for chat template");
-    } else {
-        LOGE("No prompt or messages provided");
-        return "";
+        std::string formatted =
+            apply_chat_template(request.messages, request.system_prompt, true);
+        LOGI("Applied chat template, formatted prompt length: %zu", formatted.length());
+        return formatted;
     }
 
-    std::string formatted = apply_chat_template(messages, request.system_prompt, true);
-    LOGI("Applied chat template, formatted prompt length: %zu", formatted.length());
+    if (!request.prompt.empty()) {
+        std::vector<std::pair<std::string, std::string>> messages;
+        messages.push_back({"user", request.prompt});
+        LOGI("Converted prompt to user message for chat template");
 
-    return formatted;
+        std::string formatted = apply_chat_template(messages, request.system_prompt, true);
+        LOGI("Applied chat template, formatted prompt length: %zu", formatted.length());
+        return formatted;
+    }
+
+    LOGE("No prompt or messages provided");
+    return "";
 }
 
 std::string LlamaCppTextGeneration::apply_chat_template(
     const std::vector<std::pair<std::string, std::string>>& messages,
     const std::string& system_prompt, bool add_assistant_token) {
     std::vector<llama_chat_message> chat_messages;
+    chat_messages.reserve(messages.size() + (system_prompt.empty() ? 0 : 1));
 
     std::vector<std::string> role_storage;
     role_storage.reserve(messages.size());
@@ -358,7 +362,7 @@ std::string LlamaCppTextGeneration::apply_chat_template(
     }
 
     std::string formatted;
-    formatted.resize(1024 * 256);
+    formatted.resize(16 * 1024);
 
     int32_t result =
         llama_chat_apply_template(tmpl_to_use, chat_messages.data(), chat_messages.size(),
@@ -449,6 +453,11 @@ bool LlamaCppTextGeneration::generate_stream(const TextGenerationRequest& reques
         *out_prompt_tokens = prompt_tokens;
     }
 
+    if (tokens_list.empty()) {
+        LOGE("Tokenization produced no tokens");
+        return false;
+    }
+
     int available_tokens = n_ctx - prompt_tokens - 4;
 
     if (available_tokens <= 0) {
@@ -524,8 +533,7 @@ bool LlamaCppTextGeneration::generate_stream(const TextGenerationRequest& reques
         }
 
         if (valid_upto > 0) {
-            std::string valid_chunk = partial_utf8_buffer.substr(0, valid_upto);
-            stop_window.append(valid_chunk);
+            stop_window.append(partial_utf8_buffer.data(), valid_upto);
             partial_utf8_buffer.erase(0, valid_upto);
 
             size_t found_stop_pos = std::string::npos;
